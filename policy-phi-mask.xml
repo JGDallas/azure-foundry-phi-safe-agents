@@ -1,0 +1,67 @@
+<policies>
+  <inbound>
+    <base />
+    <!-- TODO: authenticate to the backend with managed identity and forward
+         the end user's identity so the backend applies per-user access. -->
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+
+    <!-- Layer 1 (deterministic): drop fields the agent never needs.
+         This is the real control. Edit the list to match your schema;
+         it only handles top-level properties as written. -->
+    <set-body>@{
+      var body = context.Response.Body.As<JObject>(preserveContent: true);
+      foreach (var field in new [] { "ssn", "mrn", "dateOfBirth", "address", "phone", "email", "insuranceMemberId" })
+      {
+          body.Property(field)?.Remove();
+      }
+      return body.ToString();
+    }</set-body>
+
+    <!-- Layer 2 (probabilistic backstop): redact PHI found in free text
+         using Azure AI Language with the healthcare (phi) domain. -->
+    <send-request mode="new" response-variable-name="piiResponse" timeout="10" ignore-error="true">
+      <set-url>{{language-endpoint}}language/:analyze-text?api-version=2023-04-01</set-url>
+      <set-method>POST</set-method>
+      <set-header name="Content-Type" exists-action="override">
+        <value>application/json</value>
+      </set-header>
+      <set-body>@{
+        return new JObject(
+          new JProperty("kind", "PiiEntityRecognition"),
+          new JProperty("parameters", new JObject(
+            new JProperty("modelVersion", "latest"),
+            new JProperty("domain", "phi"))),
+          new JProperty("analysisInput", new JObject(
+            new JProperty("documents", new JArray(new JObject(
+              new JProperty("id", "1"),
+              new JProperty("language", "en"),
+              new JProperty("text", context.Response.Body.As<string>(preserveContent: true)))))))
+        ).ToString();
+      }</set-body>
+      <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
+    </send-request>
+
+    <choose>
+      <when condition="@(context.Variables.ContainsKey("piiResponse") && ((IResponse)context.Variables["piiResponse"]).StatusCode == 200)">
+        <set-header name="Content-Type" exists-action="override">
+          <value>text/plain</value>
+        </set-header>
+        <set-body>@(((IResponse)context.Variables["piiResponse"]).Body.As<JObject>()["results"]["documents"][0]["redactedText"].ToString())</set-body>
+      </when>
+      <otherwise>
+        <!-- Fail closed: if masking is unavailable, the agent gets nothing. -->
+        <return-response>
+          <set-status code="502" reason="PHI masking unavailable" />
+        </return-response>
+      </otherwise>
+    </choose>
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

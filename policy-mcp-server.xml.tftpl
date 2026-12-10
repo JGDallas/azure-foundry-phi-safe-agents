@@ -1,0 +1,28 @@
+<policies>
+  <inbound>
+    <base />
+    <!-- Only the PHI-zone agent identities may call this server. -->
+    <validate-azure-ad-token tenant-id="${tenant_id}" failed-validation-httpcode="401" failed-validation-error-message="Caller is not an authorized PHI-zone agent.">
+      <client-application-ids>
+%{ for id in client_ids ~}
+        <application-id>${id}</application-id>
+%{ endfor ~}
+      </client-application-ids>
+      <audiences>
+        <audience>${audience}</audience>
+      </audiences>
+    </validate-azure-ad-token>
+    <rate-limit-by-key calls="60" renewal-period="60" counter-key="@(context.Request.Headers.GetValueOrDefault("Authorization","anonymous").GetHashCode().ToString())" />
+    <!-- Optional: add llm-content-safety here for tool-call arguments.
+         Do NOT read context.Response.Body at this scope. -->
+  </inbound>
+  <backend>
+    <forward-request />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>
